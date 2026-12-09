@@ -126,15 +126,20 @@ def mark_interrupted_attempts():
 def check_issue(p):
     if not isinstance(p, dict):
         raise Problem(400, 'Expected object')
-    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', str(p.get('repoOwner', ''))) or p['repoOwner'] in ('.', '..'):
+    owner = p.get('repoOwner')
+    name = p.get('repoName')
+    request_id = p.get('requestId')
+    if not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', owner) or owner in ('.', '..'):
         raise Problem(400, 'Invalid repository owner')
-    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', str(p.get('repoName', ''))) or p['repoName'] in ('.', '..'):
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', name) or name in ('.', '..'):
         raise Problem(400, 'Invalid repository name')
-    if repository_policy(p['repoOwner'], p['repoName']) is None:
+    if repository_policy(owner, name) is None:
         raise Problem(403, 'Repository is not allowed')
-    if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,200}', str(p.get('requestId', ''))):
+    if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,200}', request_id):
         raise Problem(400, 'Invalid requestId')
-    branch = str(p.get('baseBranch', 'main'))
+    branch = p.get('baseBranch', 'main')
+    if not isinstance(branch, str):
+        raise Problem(400, 'Invalid branch')
     if len(branch) > 255 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./-]*', branch) or '..' in branch or '//' in branch or branch.endswith(('/', '.', '.lock')):
         raise Problem(400, 'Invalid branch')
     return digest([p['repoOwner'].lower(), p['repoName'].lower(), p['requestId']])
