@@ -32,9 +32,17 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(set(event), {'event', 'time', 'operation', 'httpStatus', 'durationMs'})
         self.assertNotIn('SYNTHETIC_PRIVATE_MARKER', stream.getvalue())
 
-    def test_other_owner_is_rejected(self):
+    def test_repository_not_in_allowlist_is_rejected(self):
         with self.assertRaises(server.Problem):
             server.check_issue({**ISSUE, 'repoOwner': 'someone-else'})
+
+    def test_an_explicitly_configured_owner_and_repository_is_accepted(self):
+        custom = {'allowedFiles': frozenset({'src/app.js'}), 'newTestDirectory': 'test',
+                  'newTestSuffix': '.test.js', 'requiredTestFile': ''}
+        with patch.dict(server.REPOSITORY_POLICIES, {'another-user/sample': custom}):
+            self.assertIsInstance(server.check_issue({**ISSUE, 'repoOwner': 'another-user', 'repoName': 'sample'}), str)
+            self.assertTrue(server.permitted_patch_path('another-user/sample', 'src/app.js'))
+            self.assertTrue(server.permitted_patch_path('another-user/sample', 'test/new.test.js'))
 
     def test_unapproved_repository_under_allowed_owner_is_rejected(self):
         with self.assertRaises(server.Problem) as error:
@@ -42,7 +50,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(error.exception.status, 403)
 
     def test_only_explicitly_approved_files_are_permitted(self):
-        repo = ISSUE['repoName']
+        repo = ISSUE['repoOwner'] + '/' + ISSUE['repoName']
         self.assertTrue(server.permitted_patch_path(repo, 'validation-demo/index.js'))
         self.assertTrue(server.permitted_patch_path(repo, 'validation-demo/test/new.test.js'))
         for path in ('validation-demo/config.json', 'validation-demo/.env', 'validation-demo/test/foo.test.ts', 'validation-demo/test/deep/new.test.js'):
@@ -228,17 +236,16 @@ class StateTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.previous = server.STATE
         server.STATE = Path(self.temporary.name)
-        self.policy = patch.dict(server.ALLOWED_PATCH_PREFIXES, {'autodevops_ai-automation_dummy': ('',)})
+        fixture_policy = {'allowedFiles': frozenset({'app.py'}), 'newTestDirectory': 'tests',
+                          'newTestSuffix': '.test.py', 'requiredTestFile': ''}
+        self.policy = patch.dict(server.REPOSITORY_POLICIES, {'peddishiva/autodevops_ai-automation_dummy': fixture_policy})
         self.policy.start()
         self.file_policy = patch.object(server, 'permitted_patch_path', return_value=True)
         self.file_policy.start()
-        self.required_test_policy = patch.object(server, 'REQUIRED_TEST_FILE', None)
-        self.required_test_policy.start()
         server.initialize()
 
     def tearDown(self):
         self.file_policy.stop()
-        self.required_test_policy.stop()
         self.policy.stop()
         server.STATE = self.previous
         self.temporary.cleanup()
@@ -314,7 +321,9 @@ class StateTests(unittest.TestCase):
 
     def test_cached_snapshot_missing_required_test_is_rejected(self):
         self.seed()
-        with patch.object(server, 'REQUIRED_TEST_FILE', 'validation-demo/test/add.test.js'):
+        required_policy = {'allowedFiles': frozenset({'app.py'}), 'newTestDirectory': 'tests',
+                           'newTestSuffix': '.test.py', 'requiredTestFile': 'validation-demo/test/add.test.js'}
+        with patch.dict(server.REPOSITORY_POLICIES, {'peddishiva/autodevops_ai-automation_dummy': required_policy}):
             with self.assertRaises(server.Problem) as error:
                 server.validate({**ISSUE, 'patch': PATCH})
         self.assertEqual(error.exception.status, 422)
@@ -484,7 +493,9 @@ class Isolation(unittest.TestCase):
         required.parent.mkdir(parents=True)
         required.write_text('process.exit(0);\n', newline='\n')
         (source / 'other.test.cjs').write_text("require('node:test')('other',()=>{});\n", newline='\n')
-        with patch.object(server, 'REQUIRED_TEST_FILE', 'validation-demo/test/add.test.js'):
+        required_policy = {'allowedFiles': frozenset({'app.py'}), 'newTestDirectory': 'tests',
+                           'newTestSuffix': '.test.py', 'requiredTestFile': 'validation-demo/test/add.test.js'}
+        with patch.dict(server.REPOSITORY_POLICIES, {'peddishiva/autodevops_ai-automation_dummy': required_policy}):
             result = server.validate({**ISSUE, 'patch': PATCH})
         self.assertTrue(result['patchApplied'])
         self.assertFalse(result['testsPassed'])
@@ -497,7 +508,9 @@ class Isolation(unittest.TestCase):
         required = source / 'validation-demo/test/add.test.js'
         required.parent.mkdir(parents=True)
         required.write_text("require('node:test')('required',()=>{});\n", newline='\n')
-        with patch.object(server, 'REQUIRED_TEST_FILE', 'validation-demo/test/add.test.js'):
+        required_policy = {'allowedFiles': frozenset({'app.py'}), 'newTestDirectory': 'tests',
+                           'newTestSuffix': '.test.py', 'requiredTestFile': 'validation-demo/test/add.test.js'}
+        with patch.dict(server.REPOSITORY_POLICIES, {'peddishiva/autodevops_ai-automation_dummy': required_policy}):
             result = server.validate({**ISSUE, 'patch': PATCH})
         self.assertTrue(result['testsPassed'], result)
         self.assertTrue(result['testResults']['requiredTestPassed'])
@@ -514,3 +527,4 @@ class Isolation(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
