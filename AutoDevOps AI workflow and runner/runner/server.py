@@ -27,11 +27,51 @@ IMAGE = 'sha256:2b031c81bd0df7e3fea72d5e024c897ed0f69ab394bf2dbeccc0e0ecf94ae8b2
 LIMIT = 20 * 1024 * 1024
 LOCK = threading.Lock()
 CAPACITY = threading.BoundedSemaphore(2)
-OWNER = 'peddishiva'
-ALLOWED_REPOSITORIES = frozenset({'autodevops_ai-automation_dummy'})
-REQUIRED_TEST_FILE = 'validation-demo/test/add.test.js'
-ALLOWED_PATCH_PREFIXES = {'autodevops_ai-automation_dummy': ('validation-demo/',)}
+POLICY_FILE = HERE / 'repositories.json'
 PROTECTED = re.compile(r'(^|/)(\.git|\.github|\.gitlab|\.circleci|\.aws|\.ssh|\.codex|\.agents|\.cursor|secrets?|credentials?|deploy(?:ment)?|infra|terraform)(/|$)|(^|/)(\.env(?:\..*)?|\.npmrc|\.pypirc|\.gitmodules|\.gitattributes|AGENTS\.md|CLAUDE\.md|Jenkinsfile|Dockerfile(?:\..*)?|docker-compose[^/]*|.*\.(pem|key|p12|pfx|tf))$', re.I)
+
+
+def repo_key(owner, name):
+    return f'{str(owner).lower()}/{str(name).lower()}'
+
+
+def load_repository_policies():
+    """Load explicit per-repository scope; malformed config fails closed."""
+    try:
+        raw = json.loads(POLICY_FILE.read_text(encoding='utf-8'))
+        entries = raw['repositories']
+        if not isinstance(entries, dict) or not entries:
+            raise ValueError('repositories must be a non-empty object')
+        policies = {}
+        for repository, policy in entries.items():
+            if not isinstance(repository, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}', repository):
+                raise ValueError('invalid repository key')
+            if not isinstance(policy, dict):
+                raise ValueError('repository policy must be an object')
+            allowed = policy.get('allowedFiles')
+            test_dir = policy.get('newTestDirectory')
+            suffix = policy.get('newTestSuffix')
+            required = policy.get('requiredTestFile', '')
+            if (not isinstance(allowed, list) or not all(isinstance(x, str) and safe_path(x) and not PROTECTED.search(x) for x in allowed)
+                    or len(set(allowed)) != len(allowed)):
+                raise ValueError('allowedFiles must contain unique safe relative paths')
+            if not isinstance(test_dir, str) or not safe_path(test_dir) or not isinstance(suffix, str) or not re.fullmatch(r'\.[A-Za-z0-9]{1,10}', suffix):
+                raise ValueError('invalid new test policy')
+            if not isinstance(required, str) or (required and (not safe_path(required) or PROTECTED.search(required))):
+                raise ValueError('requiredTestFile must be empty or a safe relative path')
+            if required and (PurePosixPath(required).parent.as_posix() != test_dir or not PurePosixPath(required).name.endswith(suffix)):
+                raise ValueError('requiredTestFile must be in newTestDirectory')
+            policies[repo_key(*repository.split('/', 1))] = {
+                'allowedFiles': frozenset(allowed), 'newTestDirectory': test_dir,
+                'newTestSuffix': suffix, 'requiredTestFile': required,
+            }
+        return policies
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError('Invalid runner/repositories.json; repository access is disabled') from exc
+
+
+def repository_policy(owner, name):
+    return REPOSITORY_POLICIES.get(repo_key(owner, name))
 
 
 class Problem(Exception):
@@ -86,18 +126,18 @@ def mark_interrupted_attempts():
 def check_issue(p):
     if not isinstance(p, dict):
         raise Problem(400, 'Expected object')
-    if str(p.get('repoOwner', '')).lower() != OWNER:
-        raise Problem(403, 'Repository owner is not allowed')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', str(p.get('repoOwner', ''))) or p['repoOwner'] in ('.', '..'):
+        raise Problem(400, 'Invalid repository owner')
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', str(p.get('repoName', ''))) or p['repoName'] in ('.', '..'):
         raise Problem(400, 'Invalid repository name')
-    if p['repoName'].lower() not in ALLOWED_REPOSITORIES:
+    if repository_policy(p['repoOwner'], p['repoName']) is None:
         raise Problem(403, 'Repository is not allowed')
     if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,200}', str(p.get('requestId', ''))):
         raise Problem(400, 'Invalid requestId')
     branch = str(p.get('baseBranch', 'main'))
     if len(branch) > 255 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./-]*', branch) or '..' in branch or '//' in branch or branch.endswith(('/', '.', '.lock')):
         raise Problem(400, 'Invalid branch')
-    return digest([OWNER, p['repoName'].lower(), p['requestId']])
+    return digest([p['repoOwner'].lower(), p['repoName'].lower(), p['requestId']])
 
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -120,6 +160,9 @@ def download(url):
 def safe_path(path):
     p = PurePosixPath(path)
     return bool(path) and not p.is_absolute() and not any(x in ('', '.', '..') for x in path.split('/')) and not re.search(r'[\\:\x00-\x1f"]', path)
+
+
+REPOSITORY_POLICIES = load_repository_policies()
 
 
 def unpack_source(archive, destination):
@@ -159,7 +202,8 @@ def context(p):
                 raise Problem(409, 'Duplicate requestId from a different workflow execution; review the original execution, or deliberately send a new requestId')
             return saved
         branch = urllib.parse.quote(str(p.get('baseBranch', 'main')), safe='')
-        base = f'https://api.github.com/repos/{OWNER}/{p["repoName"]}'
+        policy = repository_policy(p['repoOwner'], p['repoName'])
+        base = f'https://api.github.com/repos/{urllib.parse.quote(p["repoOwner"], safe="")}/{urllib.parse.quote(p["repoName"], safe="")}'
         commit = json.loads(download(base + '/commits/' + branch))['sha']
         if not re.fullmatch(r'[a-f0-9]{40}', commit):
             raise Problem(502, 'Invalid GitHub commit')
@@ -169,7 +213,8 @@ def context(p):
         snapshot.mkdir()
         try:
             unpack_source(download(base + '/tarball/' + commit), snapshot)
-            if REQUIRED_TEST_FILE and not (snapshot / REQUIRED_TEST_FILE).is_file():
+            required_test = policy['requiredTestFile']
+            if required_test and not (snapshot / required_test).is_file():
                 raise Problem(422, 'The configured protected test file is missing')
             files, size = [], 0
             for file in sorted(snapshot.rglob('*')):
@@ -228,19 +273,28 @@ def check_patch(patch):
     return paths
 
 
-def is_test_file(path):
+def is_test_file(path, policy=None):
     parts = PurePosixPath(path).parts
     name = parts[-1].lower()
-    return (any(part.lower() in ('test', 'tests', '__tests__') for part in parts[:-1])
+    configured_test = bool(policy and PurePosixPath(path).parent.as_posix() == policy['newTestDirectory']
+                           and name.endswith(policy['newTestSuffix'].lower()))
+    return (configured_test or any(part.lower() in ('test', 'tests', '__tests__') for part in parts[:-1])
             or name.startswith('test_') or name.endswith('_test.py')
             or any(name.endswith(suffix) for suffix in ('.test.js', '.test.mjs', '.test.cjs', '.spec.js', '.spec.mjs', '.spec.cjs', '.test.ts', '.spec.ts')))
 
 
 def permitted_patch_path(repository, path):
-    if repository.lower() != 'autodevops_ai-automation_dummy':
+    if '/' not in repository:
         return False
-    return (path == 'validation-demo/index.js'
-            or re.fullmatch(r'validation-demo/test/[A-Za-z0-9_-]+\.test\.js', path) is not None)
+    owner, name = repository.split('/', 1)
+    policy = repository_policy(owner, name)
+    if not policy or not safe_path(path) or PROTECTED.search(path):
+        return False
+    if path in policy['allowedFiles']:
+        return True
+    test_dir = re.escape(policy['newTestDirectory'])
+    suffix = re.escape(policy['newTestSuffix'])
+    return re.fullmatch(test_dir + r'/[A-Za-z0-9_-]+' + suffix, path) is not None
 
 
 def safe_test_results(data):
@@ -315,11 +369,9 @@ def container_archive(snapshot, patch):
 
 def validate(p):
     key = check_issue(p)
+    policy = repository_policy(p['repoOwner'], p['repoName'])
     paths = check_patch(p.get('patch'))
-    prefixes = ALLOWED_PATCH_PREFIXES.get(p['repoName'].lower(), ())
-    if not prefixes or any(not any(path.startswith(prefix) for prefix in prefixes) for path in paths):
-        raise Problem(403, 'Patch path is outside the approved repository scope')
-    if any(not permitted_patch_path(p['repoName'], path) for path in paths):
+    if any(not permitted_patch_path(repo_key(p['repoOwner'], p['repoName']), path) for path in paths):
         raise Problem(403, 'Patch file is not explicitly approved')
     with db() as connection:
         row = connection.execute('SELECT data FROM contexts WHERE key=?', (key,)).fetchone()
@@ -329,9 +381,10 @@ def validate(p):
     if p.get('baseBranch', 'main') != saved.get('baseBranch', 'main') or p.get('issueNumber') != saved.get('issueNumber'):
         raise Problem(409, 'Validation metadata does not match saved context')
     snapshot = STATE / key
-    if REQUIRED_TEST_FILE and not (snapshot / REQUIRED_TEST_FILE).is_file():
+    required_test = policy['requiredTestFile']
+    if required_test and not (snapshot / required_test).is_file():
         raise Problem(422, 'The configured protected test file is missing')
-    if any(is_test_file(path) and (snapshot / path).is_file() for path in paths):
+    if any(is_test_file(path, policy) and (snapshot / path).is_file() for path in paths):
         raise Problem(403, 'Existing test files are protected; add a new test file instead')
     # Same request and same patch always return the same result; retries use replacement patches.
     attempt_key = digest([key, p['patch']])
@@ -349,7 +402,8 @@ def validate(p):
                 raise Problem(409, 'Maximum three distinct patch attempts reached')
             connection.execute('INSERT INTO attempts VALUES (?,?)', (attempt_key, json.dumps({'status': 'running', 'snapshotId': key})))
     container_id = None
-    result = {'patchApplied': False, 'testsPassed': False, 'baseCommit': saved['baseCommit'], 'snapshotId': key, 'attempt': count + 1}
+    result = {'patchApplied': False, 'testsPassed': False, 'baseCommit': saved['baseCommit'], 'snapshotId': key,
+              'repoOwner': p['repoOwner'], 'repoName': p['repoName'], 'attempt': count + 1}
     try:
         container_id = docker('create', '--network=none', '--read-only', '--cap-drop=ALL',
                               '--security-opt=no-new-privileges', '--memory=512m', '--memory-swap=512m',
@@ -357,7 +411,7 @@ def validate(p):
                               '--log-opt', 'max-size=1m', '--log-opt', 'max-file=1',
                               '--tmpfs', '/work:rw,noexec,nosuid,size=96m,mode=1777',
                               '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m,mode=1777',
-                              '--user=1000:1000', '--env', 'AUTODEVOPS_REQUIRED_TEST_FILE=' + (REQUIRED_TEST_FILE or ''), IMAGE).decode().strip()
+                              '--user=1000:1000', '--env', 'AUTODEVOPS_REQUIRED_TEST_FILE=' + required_test, IMAGE).decode().strip()
         if not re.fullmatch(r'[a-f0-9]{64}', container_id):
             raise RuntimeError('Invalid Docker container ID')
         docker('start', container_id)
@@ -511,3 +565,4 @@ if __name__ == '__main__':
     if interrupted:
         print(json.dumps({'event': 'attempts_interrupted', 'count': interrupted}), flush=True)
     server.serve_forever()
+
