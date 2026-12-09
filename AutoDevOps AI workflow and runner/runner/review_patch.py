@@ -25,14 +25,17 @@ def evidence_for(snapshot_id, patch):
         raise ValueError('This exact patch was not validated for that snapshot')
     evidence = json.loads(row[0])
     changed = evidence.get('changedFiles')
+    owner, name = evidence.get('repoOwner'), evidence.get('repoName')
+    policy = server.repository_policy(owner, name) if isinstance(owner, str) and isinstance(name, str) else None
     if (evidence.get('status') != 'complete' or evidence.get('snapshotId') != snapshot_id
             or evidence.get('patchApplied') is not True or evidence.get('testsPassed') is not True
             or type(evidence.get('checksRun')) is not int or evidence['checksRun'] < 1
             or not isinstance(evidence.get('testResults'), dict)
-            or evidence['testResults'].get('requiredTestPassed') is not True
+            or (policy and policy['requiredTestFile'] and evidence['testResults'].get('requiredTestPassed') is not True)
             or not re.fullmatch(r'[a-f0-9]{40}', evidence.get('baseCommit', ''))
             or not isinstance(changed, list) or not changed
-            or any(not isinstance(path, str) or not server.permitted_patch_path('autodevops_ai-automation_dummy', path) for path in changed)):
+            or not policy
+            or any(not isinstance(path, str) or not server.permitted_patch_path(f'{owner}/{name}', path) for path in changed)):
         raise ValueError('Passing mandatory validation evidence is unavailable')
     return attempt_key, evidence
 
@@ -84,7 +87,7 @@ def main():
         if not sys.stdin.isatty():
             raise ValueError('Review requires an interactive local terminal')
         patch_hash = hashlib.sha256(patch.encode('utf-8')).hexdigest()
-        print('Repository: peddishiva/AutoDevOps_AI-Automation_dummy')
+        print('Repository:', evidence['repoOwner'] + '/' + evidence['repoName'])
         print('Base commit:', evidence['baseCommit'])
         print('Changed files:', ', '.join(evidence['changedFiles']))
         print('Configured checks passed:', evidence['checksRun'])
@@ -101,3 +104,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
