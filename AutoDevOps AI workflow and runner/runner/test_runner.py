@@ -191,7 +191,7 @@ class HttpSecurityTests(unittest.TestCase):
         with patch.object(server, 'docker', side_effect=AssertionError('must not execute')):
             status, result = self.post('/validate', {**ISSUE, 'patch': PATCH}, self.httpd.token)
         self.assertEqual(status, 403)
-        self.assertEqual(result, {'error': 'Patch path is outside the approved repository scope'})
+        self.assertEqual(result, {'error': 'Patch file is not explicitly approved'})
 
     def test_unapproved_file_within_directory_rejected_before_container(self):
         bad_patch = PATCH.replace('app.py', 'validation-demo/config.json')
