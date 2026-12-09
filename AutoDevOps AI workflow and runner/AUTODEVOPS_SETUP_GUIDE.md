@@ -35,7 +35,7 @@ flowchart LR
 
 ## 3. Current scope and limitations
 
-- The supplied runner currently permits only the **public** repository `peddishiva/AutoDevOps_AI-Automation_dummy`. It does not support private GitHub repositories.
+- The runner supports **public** GitHub repositories listed in `runner/repositories.json`. Operators may add repositories from any GitHub account by adding an explicit policy entry; the workflow payload cannot add itself to the allowlist. Private repositories need a separate GitHub authentication design.
 - It permits a change to `validation-demo/index.js` and new files matching `validation-demo/test/*.test.js`; existing tests are protected. The required test is `validation-demo/test/add.test.js`.
 - The current sandbox supports this demo's Node built-in tests. Other languages, dependencies, builds, or test frameworks need a separately reviewed test image and entrypoint.
 - Only a limited selection of repository files is sent as AI context, so the model may miss information. AI can fail, propose an incorrect change, or be unavailable; the workflow cannot guarantee a solution.
@@ -161,7 +161,7 @@ The runner is a small host service plus a separate test image. To recreate it wi
 7. **Result contract and recovery:** distinguish rejected input, failed tests, AI failure and runner infrastructure failure. Return only changed paths, base commit, patch, retry count and safe test counts/status. Save enough local state to detect duplicate work and interrupted attempts; never replay interrupted repository code automatically.
 8. **Tests before use:** write unit tests for invalid input, path traversal, protected paths, wrong tokens, duplicate IDs, attempt limits, safe logs, and failure reporting. Add opt-in Docker integration tests for a passing patch, failing patch, no tests, untrusted output and container cleanup. Test with synthetic fixtures first, then run an authenticated end-to-end request against a disposable public demo repository.
 
-The supplied implementation follows this design for a single public Node demo repository. Its values and test policy are not a universal configuration; adapt and review them for each project.
+The supplied implementation starts with one public Node demo repository. Add other public repositories through `runner/repositories.json`, and review the file and test policy before use. The supported test commands are Python `unittest` and Node's built-in test runner; dependencies are not installed.
 
 1. From the project root, build the sandbox and inspect its locally built image ID:
 
@@ -241,15 +241,15 @@ For a planned stop, stop sending new requests and let active validations finish.
 
 ## 9. Choose the repository and tests
 
-For the first demo, retain the supplied public dummy repository and paths. To use a different repository, a developer must review and update **all** of the following in `runner/server.py`:
+### Add a public repository
 
-- `OWNER` and `ALLOWED_REPOSITORIES`, using the explicitly approved public GitHub owner/repository.
-- `ALLOWED_PATCH_PREFIXES` and `permitted_patch_path`, defining precisely which files may change and keeping existing tests protected.
-- `REQUIRED_TEST_FILE` and the relevant test policy. Review `container_validate.py`, `node_reporter.cjs`, and the Dockerfile for the repository’s actual language, dependencies and trusted test command.
-- `runner/review_patch.py`, whose review checks also refer to the demo repository and required-test evidence; update and retest those checks for the new repository.
-- Any repository-specific assertions in separately supplied backup/restore verification scripts and tests.
+1. Open `runner/repositories.json` and add an entry whose key is `GitHubOwner/RepositoryName`, for example `team-name/project-name`. Do not add a wildcard or accept repository names directly from webhook payloads.
+2. Set `allowedFiles` to exact relative paths for source files AI may propose to change. Keep CI, deployment, environment, credential, infrastructure and existing test files out of this list.
+3. Set `newTestDirectory` and `newTestSuffix` to the one directory and filename suffix allowed for **new** tests. The runner rejects changes to existing test files.
+4. Set `requiredTestFile` to a test file in that directory and with the configured suffix when every patch must run it; use an empty string only when no single required file is appropriate. A configured required test selects Node's built-in test runner. Without one, the runner detects Python `unittest` or Node built-in tests.
+5. Confirm the files exist in the public repository, review the policy, and restart the runner so it reloads the configuration. Test both an allowed file and a rejected repository/path. Keep `runner/repositories.json` with the runner when building or copying the project.
 
-Do not simply remove the allowlist, protected-file rules or sandbox restrictions. Add regression and rejection tests for the new policy; then rebuild, review and repin the sandbox image and test both allowed and disallowed paths. A private repository needs a separately designed authentication and access-control implementation. The workflow is not preconfigured for that use.
+The runner downloads public source only. It does not install `npm`/`pip` dependencies, run build scripts, or support arbitrary test commands. Projects needing those capabilities require a reviewed custom sandbox image and fixed test entrypoint. A private repository requires a separately designed GitHub credential flow; adding it to this file alone will not enable access. The n8n workflow performs syntax checks, while the runner's configuration is authoritative for repository permission.
 
 ## 10. Test before publishing
 
