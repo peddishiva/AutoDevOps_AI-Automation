@@ -1,0 +1,13 @@
+{
+  "repositories": {
+    "peddishiva/AutoDevOps_AI-Automation_dummy": {
+      "allowedFiles": [
+        "validation-demo/index.js"
+      ],
+      "newTestDirectory": "validation-demo/test",
+      "newTestSuffix": ".test.js",
+      "requiredTestFile": "validation-demo/test/add.test.js"
+    }
+  }
+}
+
