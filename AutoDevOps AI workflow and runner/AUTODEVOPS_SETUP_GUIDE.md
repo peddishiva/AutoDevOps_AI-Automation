@@ -93,6 +93,24 @@ For the steps below, the system needs Windows with Docker Desktop and its Linux 
 
 5. Open `http://127.0.0.1:5678`, create an n8n owner account, and keep its password private. Preserve the n8n configuration and encryption key together with the database in encrypted backups. For other hosting or n8n versions, follow the [n8n Docker documentation](https://docs.n8n.io/deploy/host-n8n/install-options/install-using-docker-compose/) and retest the security patch.
 
+### Build the n8n security image from scratch
+
+The `n8n-security` folder contains a small custom image recipe and a version-specific patch. To recreate this component from a blank project, use this process:
+
+1. Pick and pin an exact n8n version. Start from that version's official container image; do not build from a floating `latest` tag.
+2. Run the image and locate the installed Webhook node's Header Auth implementation and the point where authentication succeeds. Record a cryptographic hash of the exact source file you reviewed.
+3. Write a patch that removes only the authenticated webhook header from the request object **after successful authentication**, and only for the intended webhook path. Preserve normal authentication behavior and all other headers and routes.
+4. Add a verifier that checks the source hash before patching, fails the build if the upstream source changed, and runs synthetic valid and invalid authentication cases. Do not assume a patch for one n8n version works on another.
+5. Put the pinned base image, patch script and verifier in `n8n-security/`; build from the project root:
+
+   ```powershell
+   docker build --pull=false -t autodevops-n8n-security:test n8n-security
+   ```
+
+6. Require the build verifier to pass. Start a disposable n8n container from that image and confirm `/healthz`, the editor's authentication behavior, and that the webhook secret is removed from successful trigger data while invalid credentials are still rejected. Keep the editor private and bind its host port to `127.0.0.1`.
+
+This is a custom patch to n8n internals, not an official n8n extension point. Recheck the code, source hash, tests, and container image for every n8n update. If the exact behavior cannot be verified against the chosen version, stop and use a supported design instead of applying an unverified patch.
+
 ## 6. Import the workflow
 
 1. Sign in to your n8n instance.
@@ -129,6 +147,21 @@ Create these in your n8n instance. Never put secrets in JSON, issue bodies, scre
 Create it after the runner has started in the next section. Its header is `X-Runner-Token`; the runner generates its own random value. This token is independent of the webhook and OpenRouter secrets.
 
 ## 8. Build and start the local runner
+
+### What to implement when recreating the runner
+
+The runner is a small host service plus a separate test image. To recreate it without copying the supplied source, implement and review these parts in order:
+
+1. **HTTP service:** use a small service that listens only on `127.0.0.1:8787`. Implement `/health` and `/ready` without authentication for local health checks; require a separate random `X-Runner-Token` on `/context` and `/validate`. Limit request size, reject malformed JSON, cap concurrent work, return fixed safe errors, and avoid logging headers, request bodies, issue text, patches, test output, or secrets.
+2. **Repository policy:** validate owner, repository, branch, issue fields, and a stable request ID before network or AI work. Keep an explicit owner/repository allowlist. Fetch only public GitHub repositories over HTTPS, pin each job to a commit, bound archive size and extracted file count, reject traversal/symlinks/special files, and omit protected paths such as secrets, CI, deployment and environment files.
+3. **Context selection:** build a deterministic, size-limited context from the snapshot. Include relevant source and project metadata such as package manifests and test instructions only when explicitly allowed. Return a clear `contextPartial` indicator when files or bytes exceed the limit; never claim the AI saw the whole repository.
+4. **Patch policy and idempotency:** accept only a complete unified diff, cap its size and number of files, canonicalize every path, and independently enforce the allowlist in the runner (do not rely on AI or n8n validation alone). Store the base commit and request/attempt records locally. Reuse a request ID only for retries of the same event; reject changed payloads under an existing ID and limit the number of distinct repair attempts.
+5. **Sandbox image:** create `runner/Dockerfile` with only the fixed test tools needed by the approved repository. Use a fixed entrypoint that accepts staged files and a patch, checks and applies the patch, runs a trusted test command, and emits a small structured summary. Never run a test command supplied by the AI or issue text.
+6. **Fresh isolated execution:** for every attempt, create a new Docker container with no network, host mounts, Docker socket, or credentials; read-only root; a non-root UID; dropped capabilities; `no-new-privileges`; CPU, memory, process, disk and time limits; and bounded temporary filesystems. Send a bounded archive over stdin, collect only the structured summary, and remove the container in a `finally` cleanup path. Treat leftover containers after a crash as an operator incident; do not blindly prune Docker.
+7. **Result contract and recovery:** distinguish rejected input, failed tests, AI failure and runner infrastructure failure. Return only changed paths, base commit, patch, retry count and safe test counts/status. Save enough local state to detect duplicate work and interrupted attempts; never replay interrupted repository code automatically.
+8. **Tests before use:** write unit tests for invalid input, path traversal, protected paths, wrong tokens, duplicate IDs, attempt limits, safe logs, and failure reporting. Add opt-in Docker integration tests for a passing patch, failing patch, no tests, untrusted output and container cleanup. Test with synthetic fixtures first, then run an authenticated end-to-end request against a disposable public demo repository.
+
+The supplied implementation follows this design for a single public Node demo repository. Its values and test policy are not a universal configuration; adapt and review them for each project.
 
 1. From the project root, build the sandbox and inspect its locally built image ID:
 
@@ -290,3 +323,4 @@ After completing security review, credential setup, test cases, monitoring and a
 ## Production readiness
 
 Before calling an installation production ready, confirm the environment, approved repository, data policy, responsible operator, support and availability expectations, credential ownership, tested sandbox policy, successful end-to-end tests, and a tested recovery plan. This guide and the sanitized JSON do not by themselves establish those outcomes on a new computer.
+
