@@ -20,7 +20,7 @@ The JSON alone is not a complete installation. The runner and `n8n-security` sou
 
 ## Scope and limitations
 
-The runner is restricted to one public demo repository and specific paths. Supporting a different repository or language requires a reviewed allowlist, trusted test command, sandbox image and test suite. Repository code and AI output are untrusted. The runner controls Docker on its host; sandbox restrictions reduce risk but cannot eliminate it. The Windows setup requires the computer, Docker and runner to be running and the user to remain signed in. It is not a hosted 24/7 service.
+Public repositories can be added to the explicit allowlist in `runner/repositories.json`. Each entry defines exact editable source files, a folder and suffix for new test files, and an optional required test. Existing tests stay protected. Private repositories still need a separate GitHub authentication design; other languages or dependencies need a reviewed test image and command. Repository code and AI output are untrusted. The runner controls Docker on its host; sandbox restrictions reduce risk but cannot eliminate it. The Windows setup requires the computer, Docker and runner to be running and the user to remain signed in. It is not a hosted 24/7 service.
 
 The n8n webhook patch is tied to one upstream version and source hash; re-review it on every upgrade. Repository context sent to the AI is bounded and may be partial, and configured tests may miss defects. Review every proposed patch. Issue text and selected repository context are sent to OpenRouter; confirm its data handling is acceptable for the repository.
 
