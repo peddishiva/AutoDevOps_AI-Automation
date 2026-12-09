@@ -19,6 +19,7 @@ class ReviewTests(unittest.TestCase):
         server.initialize()
         self.key = server.digest([SNAPSHOT, PATCH])
         self.evidence = {'status': 'complete', 'snapshotId': SNAPSHOT, 'baseCommit': BASE,
+                         'repoOwner': 'peddishiva', 'repoName': 'AutoDevOps_AI-Automation_dummy',
                          'patchApplied': True, 'testsPassed': True, 'checksRun': 1,
                          'changedFiles': ['validation-demo/index.js'],
                          'testResults': {'requiredTestPassed': True}}
@@ -48,3 +49,4 @@ class ReviewTests(unittest.TestCase):
             connection.execute('UPDATE attempts SET data=? WHERE key=?', (json.dumps(self.evidence), self.key))
         with self.assertRaises(ValueError):
             review_patch.record_approval(SNAPSHOT, PATCH, 'APPROVE anything')
+
