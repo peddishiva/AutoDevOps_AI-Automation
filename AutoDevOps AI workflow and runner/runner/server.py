@@ -55,7 +55,7 @@ def load_repository_policies():
             if (not isinstance(allowed, list) or not all(isinstance(x, str) and safe_path(x) and not PROTECTED.search(x) for x in allowed)
                     or len(set(allowed)) != len(allowed)):
                 raise ValueError('allowedFiles must contain unique safe relative paths')
-            if not isinstance(test_dir, str) or not safe_path(test_dir) or not isinstance(suffix, str) or not re.fullmatch(r'\.[A-Za-z0-9]{1,10}', suffix):
+            if not isinstance(test_dir, str) or not safe_path(test_dir) or not isinstance(suffix, str) or not re.fullmatch(r'(?:\.[A-Za-z0-9]{1,10}){1,3}', suffix):
                 raise ValueError('invalid new test policy')
             if not isinstance(required, str) or (required and (not safe_path(required) or PROTECTED.search(required))):
                 raise ValueError('requiredTestFile must be empty or a safe relative path')
